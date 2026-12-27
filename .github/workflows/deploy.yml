@@ -1,4 +1,5 @@
-name: Build and Deploy resume.in
+
+name: Build and Deploy Resume
 
 on:
   push:
@@ -11,7 +12,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Log in to Docker Hub
         uses: docker/login-action@v3
@@ -20,19 +21,38 @@ jobs:
           password: ${{ secrets.DOCKER_PASSWORD }}
 
       - name: Build and push Docker image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v6
         with:
           context: .
           push: true
           tags: ${{ secrets.DOCKER_USERNAME }}/resume:latest
 
-      - name: Deploy to home server via SSH
-        uses: appleboy/ssh-action@v1.0.3
+      - name: Connect to Headscale
+        uses: tailscale/github-action@v4
         with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: mithun
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          script: |
-            cd ~/server/resume/resume
-            docker compose pull
-            docker compose up -d
+          authkey: ${{ secrets.HEADSCALE_AUTHKEY }}
+          args: --login-server=https://headscale.mithn.in:443
+          ping: 100.64.0.8
+
+      - name: Deploy to Nimbus
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          KEY_FILE="$RUNNER_TEMP/nimbus_deploy_key"
+          trap 'rm -f "$KEY_FILE"' EXIT
+
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+
+          ssh-keyscan -H "$SERVER_HOST" >> ~/.ssh/known_hosts
+
+          ssh -i "$KEY_FILE" \
+            -o IdentitiesOnly=yes \
+            mithun@"$SERVER_HOST" \
+            'cd ~/server/resume && docker compose pull && docker compose up -d'
